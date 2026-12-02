@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from 'react';
 import { Menu } from 'lucide-react';
 import Logo from '@/components/Logo';
@@ -7,10 +8,10 @@ import Composer from '@/components/Composer';
 import AuthForm from '@/components/AuthForm';
 import SettingsView from '@/components/SettingsView';
 import Modal from '@/components/Modal';
+
 import {
   getSessionUser,
   loadConversations,
-  mockAssistantReply,
   saveConversations,
   signIn,
   signOut,
@@ -18,18 +19,40 @@ import {
   uid,
   updateSessionName,
 } from '@/lib/helpers';
-import type { Conversation, MediaAttachment, Message, User } from '@/types';
+
+import type {
+  Conversation,
+  MediaAttachment,
+  Message,
+  User,
+} from '@/types';
 
 type View = 'chat' | 'login' | 'signup' | 'settings';
 
 export default function App() {
   const [view, setView] = useState<View>('chat');
+
   const [user, setUser] = useState<User | null>(getSessionUser());
+
   const [conversations, setConversations] = useState<Conversation[]>(() => {
     const loaded = loadConversations();
-    return loaded.length > 0 ? loaded : [{ id: uid(), title: 'New chat', messages: [], createdAt: Date.now() }];
+
+    return loaded.length > 0
+      ? loaded
+      : [
+          {
+            id: uid(),
+            title: 'New chat',
+            messages: [],
+            createdAt: Date.now(),
+          },
+        ];
   });
-  const [activeId, setActiveId] = useState<string>(() => conversations[0]?.id ?? '');
+
+  const [activeId, setActiveId] = useState<string>(
+    () => conversations[0]?.id ?? ''
+  );
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
@@ -38,26 +61,43 @@ export default function App() {
     saveConversations(conversations);
   }, [conversations]);
 
-  const active = conversations.find((c) => c.id === activeId) ?? conversations[0];
+  const active =
+    conversations.find((c) => c.id === activeId) ?? conversations[0];
+
   const isAuthenticated = user !== null;
 
   /* ---------------- conversation helpers ---------------- */
 
-  const updateConversation = (id: string, updater: (conv: Conversation) => Conversation) => {
-    setConversations((prev) => prev.map((c) => (c.id === id ? updater(c) : c)));
+  const updateConversation = (
+    id: string,
+    updater: (conv: Conversation) => Conversation
+  ) => {
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? updater(c) : c))
+    );
   };
 
   const newChat = () => {
     setSidebarOpen(false);
     setView('chat');
+
     setConversations((prev) => {
       const existingEmpty = prev.find((c) => c.messages.length === 0);
+
       if (existingEmpty) {
         setActiveId(existingEmpty.id);
         return prev;
       }
-      const conv: Conversation = { id: uid(), title: 'New chat', messages: [], createdAt: Date.now() };
+
+      const conv: Conversation = {
+        id: uid(),
+        title: 'New chat',
+        messages: [],
+        createdAt: Date.now(),
+      };
+
       setActiveId(conv.id);
+
       return [conv, ...prev];
     });
   };
@@ -65,18 +105,40 @@ export default function App() {
   const deleteChat = (id: string) => {
     setConversations((prev) => {
       const next = prev.filter((c) => c.id !== id);
+
       if (next.length === 0) {
-        const conv: Conversation = { id: uid(), title: 'New chat', messages: [], createdAt: Date.now() };
+        const conv: Conversation = {
+          id: uid(),
+          title: 'New chat',
+          messages: [],
+          createdAt: Date.now(),
+        };
+
         setActiveId(conv.id);
         return [conv];
       }
-      if (id === activeId) setActiveId(next[0].id);
+
+      if (id === activeId) {
+        setActiveId(next[0].id);
+      }
+
       return next;
     });
   };
 
-  const send = (text: string, media?: MediaAttachment[], voiceNote?: string) => {
-    if (!active || (!text && !media && !voiceNote)) return;
+  /* ---------------- real AI chat ---------------- */
+
+  const send = async (
+    text: string,
+    media?: MediaAttachment[],
+    voiceNote?: string
+  ) => {
+    if (!active || (!text.trim() && !media?.length && !voiceNote)) {
+      return;
+    }
+
+    const replyTo = active.id;
+
     const userMessage: Message = {
       id: uid(),
       role: 'user',
@@ -85,33 +147,108 @@ export default function App() {
       voiceNote,
     };
 
-    updateConversation(active.id, (conv) => ({
+    updateConversation(replyTo, (conv) => ({
       ...conv,
-      title: conv.messages.length === 0 ? text || (voiceNote ? 'Voice message' : 'Media message') : conv.title,
+      title:
+        conv.messages.length === 0
+          ? text || (voiceNote ? 'Voice message' : 'Media message')
+          : conv.title,
       messages: [...conv.messages, userMessage],
     }));
-    setLoading(true);
 
-    const replyTo = active.id;
-    window.setTimeout(() => {
+    // Text-only AI integration for now.
+    if (!text.trim()) {
       const reply: Message = {
         id: uid(),
         role: 'assistant',
-        content: voiceNote
-          ? mockAssistantReply('voice note')
-          : mockAssistantReply(text || (media ? `sent ${media.length} attachment(s)` : '')),
+        content:
+          'Voice, image and video AI processing is coming soon. For now, you can chat with me using text!',
       };
-      updateConversation(replyTo, (conv) => ({ ...conv, messages: [...conv.messages, reply] }));
+
+      updateConversation(replyTo, (conv) => ({
+        ...conv,
+        messages: [...conv.messages, reply],
+      }));
+
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      // Include previous messages to maintain conversation context.
+      const conversation = [
+        ...active.messages,
+        userMessage,
+      ].map((message) => ({
+        role: message.role,
+        content: message.content,
+      }));
+
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: conversation,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.error || 'Something went wrong while contacting OMNIX.'
+        );
+      }
+
+      if (typeof data.reply !== 'string' || !data.reply.trim()) {
+        throw new Error('OMNIX returned an empty response.');
+      }
+
+      const assistantMessage: Message = {
+        id: uid(),
+        role: 'assistant',
+        content: data.reply,
+      };
+
+      updateConversation(replyTo, (conv) => ({
+        ...conv,
+        messages: [...conv.messages, assistantMessage],
+      }));
+    } catch (error) {
+      console.error('OMNIX chat error:', error);
+
+      const errorMessage: Message = {
+        id: uid(),
+        role: 'assistant',
+        content:
+          error instanceof Error
+            ? `Sorry, I couldn't respond: ${error.message}`
+            : 'Sorry, something went wrong. Please try again.',
+      };
+
+      updateConversation(replyTo, (conv) => ({
+        ...conv,
+        messages: [...conv.messages, errorMessage],
+      }));
+    } finally {
       setLoading(false);
-    }, 900);
+    }
   };
 
-  /* ---------------- auth ---------------- */
+  /* ---------------- authentication ---------------- */
 
   const handleAuthSubmit =
-    (mode: 'login' | 'signup') => (name: string, email: string, password: string) => {
-      if (mode === 'login') signIn(email, password);
-      else signUp(name, email, password);
+    (mode: 'login' | 'signup') =>
+    (name: string, email: string, password: string) => {
+      if (mode === 'login') {
+        signIn(email, password);
+      } else {
+        signUp(name, email, password);
+      }
+
       setUser(getSessionUser());
       setView('chat');
     };
@@ -125,6 +262,7 @@ export default function App() {
 
   const handleUpdateName = (name: string) => {
     if (!user) return;
+
     updateSessionName(user.id, name);
     setUser({ ...user, name });
   };
@@ -136,7 +274,9 @@ export default function App() {
       <AuthForm
         mode={view}
         onSubmit={handleAuthSubmit(view)}
-        onSwitch={() => setView(view === 'login' ? 'signup' : 'login')}
+        onSwitch={() =>
+          setView(view === 'login' ? 'signup' : 'login')
+        }
         onBack={() => setView('chat')}
       />
     );
@@ -198,7 +338,9 @@ export default function App() {
 
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-slate-300">
-              {view === 'settings' ? 'Settings' : active?.title || 'New chat'}
+              {view === 'settings'
+                ? 'Settings'
+                : active?.title || 'New chat'}
             </p>
           </div>
 
@@ -211,13 +353,21 @@ export default function App() {
 
         {view === 'settings' && user ? (
           <div className="relative z-10 flex-1 overflow-y-auto">
-            <SettingsView user={user} onLogout={handleLogout} onUpdateName={handleUpdateName} />
+            <SettingsView
+              user={user}
+              onLogout={handleLogout}
+              onUpdateName={handleUpdateName}
+            />
           </div>
         ) : (
           <>
             <div className="relative z-10 flex-1 overflow-y-auto">
-              <ChatArea messages={active?.messages ?? []} loading={loading} />
+              <ChatArea
+                messages={active?.messages ?? []}
+                loading={loading}
+              />
             </div>
+
             <div className="relative z-10">
               <Composer
                 isAuthenticated={isAuthenticated}
@@ -230,6 +380,7 @@ export default function App() {
         )}
       </main>
 
+      {/* Authentication gate for media features */}
       <Modal
         open={gateOpen}
         onClose={() => setGateOpen(false)}
@@ -239,6 +390,7 @@ export default function App() {
         <p className="text-sm leading-relaxed text-slate-300">
           Create an OMNIX account to unlock voice, image and video features.
         </p>
+
         <div className="mt-5 flex gap-3">
           <button
             onClick={() => {
@@ -249,6 +401,7 @@ export default function App() {
           >
             Create Account
           </button>
+
           <button
             onClick={() => {
               setGateOpen(false);
