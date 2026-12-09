@@ -222,6 +222,7 @@ export default async function handler(
   }
 
   const groqApiKey = process.env.GROQ_API_KEY;
+  console.log("Groq key loaded:", Boolean(groqApiKey));
 
   if (!groqApiKey) {
     return res.status(500).json({

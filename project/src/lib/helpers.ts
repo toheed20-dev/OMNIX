@@ -1,91 +1,215 @@
-import type { Conversation, Message } from '@/types';
+
+import type {
+  Conversation,
+  Message,
+  User,
+  MediaAttachment,
+} from '@/types';
+
+import type { User as SupabaseUser } from '@supabase/supabase-js';
+import { supabase } from '@/supabase';
 
 export function uid() {
-  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  return crypto.randomUUID();
 }
 
-/* ---------------- mock auth ---------------- */
+/* ---------------- supabase authentication ---------------- */
 
-const USERS_KEY = 'omnix:users';
-const SESSION_KEY = 'omnix:session';
+export function mapSupabaseUser(
+  authUser: SupabaseUser | null
+): User | null {
+  if (!authUser) return null;
 
-interface StoredUser {
-  id: string;
-  name: string;
-  email: string;
-  password: string;
+  return {
+    id: authUser.id,
+    name:
+      typeof authUser.user_metadata?.name === 'string'
+        ? authUser.user_metadata.name
+        : authUser.email?.split('@')[0] ?? 'User',
+    email: authUser.email ?? '',
+  };
 }
 
-function readUsers(): StoredUser[] {
-  try {
-    return JSON.parse(localStorage.getItem(USERS_KEY) ?? '[]') as StoredUser[];
-  } catch {
-    return [];
+export async function signUp(
+  name: string,
+  email: string,
+  password: string
+): Promise<string | void> {
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim().toLowerCase(),
+    password,
+    options: {
+      emailRedirectTo: 'https://omnix-six-olive.vercel.app/',
+      data: {
+        name: name.trim(),
+      },
+    },
+  });
+
+  if (error) throw error;
+
+  if (!data.session) {
+    return 'Your account has been created! Please check your email and click the confirmation link before logging in.';
   }
 }
 
-function writeUsers(users: StoredUser[]) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users));
+export async function signIn(
+  email: string,
+  password: string
+): Promise<void> {
+  const { error } = await supabase.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+
+  if (error) throw error;
 }
 
-export function signUp(name: string, email: string, password: string): string {
-  const users = readUsers();
-  const normalized = email.trim().toLowerCase();
-  if (users.some((u) => u.email === normalized)) {
-    throw new Error('An account with this email already exists.');
-  }
-  const user: StoredUser = { id: uid(), name: name.trim(), email: normalized, password };
-  users.push(user);
-  writeUsers(users);
-  localStorage.setItem(SESSION_KEY, user.id);
-  return user.id;
+export async function signOut(): Promise<void> {
+  const { error } = await supabase.auth.signOut();
+
+  if (error) throw error;
 }
 
-export function signIn(email: string, password: string): string {
-  const normalized = email.trim().toLowerCase();
-  const user = readUsers().find((u) => u.email === normalized);
-  if (!user || user.password !== password) {
-    throw new Error('Incorrect email or password.');
-  }
-  localStorage.setItem(SESSION_KEY, user.id);
-  return user.id;
-}
+export async function updateSessionName(
+  userId: string,
+  name: string
+): Promise<void> {
+  const { data, error } = await supabase.auth.updateUser({
+    data: {
+      name: name.trim(),
+    },
+  });
 
-export function signOut() {
-  localStorage.removeItem(SESSION_KEY);
-}
+  if (error) throw error;
 
-export function getSessionUser() {
-  const id = localStorage.getItem(SESSION_KEY);
-  if (!id) return null;
-  const user = readUsers().find((u) => u.id === id);
-  if (!user) return null;
-  return { id: user.id, name: user.name, email: user.email };
-}
-
-export function updateSessionName(userId: string, name: string) {
-  const users = readUsers();
-  const user = users.find((u) => u.id === userId);
-  if (user) {
-    user.name = name;
-    writeUsers(users);
+  if (data.user.id !== userId) {
+    throw new Error('Unable to update the account profile.');
   }
 }
 
-/* ---------------- conversations ---------------- */
+/* ---------------- guest conversations ---------------- */
 
 const CHATS_KEY = 'omnix:conversations';
 
 export function loadConversations(): Conversation[] {
   try {
-    return JSON.parse(localStorage.getItem(CHATS_KEY) ?? '[]') as Conversation[];
+    return JSON.parse(
+      localStorage.getItem(CHATS_KEY) ?? '[]'
+    ) as Conversation[];
   } catch {
     return [];
   }
 }
 
-export function saveConversations(conversations: Conversation[]) {
-  localStorage.setItem(CHATS_KEY, JSON.stringify(conversations));
+export function saveConversations(
+  conversations: Conversation[]
+): void {
+  localStorage.setItem(
+    CHATS_KEY,
+    JSON.stringify(conversations)
+  );
+}
+
+/* ---------------- cloud chat history ---------------- */
+
+export async function loadUserConversations(
+  userId: string
+): Promise<Conversation[]> {
+  const { data: chats, error: chatError } = await supabase
+    .from('conversations')
+    .select('id, title, created_at')
+    .eq('user_id', userId)
+    .order('updated_at', { ascending: false });
+
+  if (chatError) throw chatError;
+
+  if (!chats || chats.length === 0) {
+    return [];
+  }
+
+  const chatIds = chats.map((chat) => chat.id);
+
+  const { data: messages, error: messageError } = await supabase
+    .from('messages')
+    .select(
+      'id, conversation_id, role, content, media, voice_note, created_at'
+    )
+    .eq('user_id', userId)
+    .in('conversation_id', chatIds)
+    .order('created_at', { ascending: true });
+
+  if (messageError) throw messageError;
+
+  return chats.map((chat) => ({
+    id: chat.id,
+    title: chat.title,
+    createdAt: new Date(chat.created_at).getTime(),
+
+    messages: (messages ?? [])
+      .filter(
+        (message) => message.conversation_id === chat.id
+      )
+      .map((message) => ({
+        id: message.id,
+        role: message.role as 'user' | 'assistant',
+        content: message.content,
+        media: (message.media ?? []) as MediaAttachment[],
+        voiceNote: message.voice_note ?? undefined,
+      })),
+  }));
+}
+
+export async function saveUserConversation(
+  userId: string,
+  conversation: Conversation
+): Promise<void> {
+  const { error: chatError } = await supabase
+    .from('conversations')
+    .upsert({
+      id: conversation.id,
+      user_id: userId,
+      title: conversation.title,
+      updated_at: new Date().toISOString(),
+    });
+
+  if (chatError) throw chatError;
+
+  if (conversation.messages.length === 0) {
+    return;
+  }
+
+  const rows = conversation.messages.map((message) => ({
+    id: message.id,
+    conversation_id: conversation.id,
+    user_id: userId,
+    role: message.role,
+    content: message.content,
+    media: message.media ?? [],
+    voice_note: message.voiceNote ?? null,
+  }));
+
+  const { error: messageError } = await supabase
+    .from('messages')
+    .upsert(rows, {
+      onConflict: 'id',
+      ignoreDuplicates: true,
+    });
+
+  if (messageError) throw messageError;
+}
+
+export async function deleteUserConversation(
+  userId: string,
+  conversationId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from('conversations')
+    .delete()
+    .eq('id', conversationId)
+    .eq('user_id', userId);
+
+  if (error) throw error;
 }
 
 /* ---------------- mock assistant ---------------- */
@@ -106,7 +230,11 @@ export function mockAssistantReply(userText: string): string {
     ].join('\n');
   }
 
-  if (lower.includes('code') || lower.includes('function') || lower.includes('javascript')) {
+  if (
+    lower.includes('code') ||
+    lower.includes('function') ||
+    lower.includes('javascript')
+  ) {
     return [
       ...MOCK_INTRO,
       'Here is an example code snippet to show off formatted blocks:',
@@ -147,7 +275,12 @@ export function mockVoiceTranscript(name: string): string {
 
 export function conversationTitle(messages: Message[]): string {
   const first = messages.find((m) => m.role === 'user');
+
   if (!first) return 'New chat';
+
   const text = first.content.replace(/\s+/g, ' ').trim();
-  return text.length > 40 ? `${text.slice(0, 40)}…` : text || 'New chat';
+
+  return text.length > 40
+    ? `${text.slice(0, 40)}…`
+    : text || 'New chat';
 }

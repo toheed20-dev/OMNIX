@@ -1,6 +1,6 @@
 
 import { useEffect, useState } from 'react';
-import { Menu } from 'lucide-react';
+import { Menu, Lock, Eye, EyeOff } from 'lucide-react';
 import Logo from '@/components/Logo';
 import Sidebar from '@/components/Sidebar';
 import ChatArea from '@/components/ChatArea';
@@ -10,15 +10,20 @@ import SettingsView from '@/components/SettingsView';
 import Modal from '@/components/Modal';
 
 import {
-  getSessionUser,
   loadConversations,
   saveConversations,
+  loadUserConversations,
+  saveUserConversation,
+  deleteUserConversation,
   signIn,
   signOut,
   signUp,
   uid,
   updateSessionName,
+  mapSupabaseUser,
 } from '@/lib/helpers';
+
+import { supabase } from '@/supabase';
 
 import type {
   Conversation,
@@ -31,8 +36,19 @@ type View = 'chat' | 'login' | 'signup' | 'settings';
 
 export default function App() {
   const [view, setView] = useState<View>('chat');
+  const [user, setUser] = useState<User | null>(null);
 
-  const [user, setUser] = useState<User | null>(getSessionUser());
+  const [authReady, setAuthReady] = useState(false);
+  const [dataOwner, setDataOwner] = useState('');
+
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordNotice, setPasswordNotice] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
 
   const [conversations, setConversations] = useState<Conversation[]>(() => {
     const loaded = loadConversations();
@@ -57,9 +73,177 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
 
+  /* ---------------- supabase session ---------------- */
+
   useEffect(() => {
-    saveConversations(conversations);
-  }, [conversations]);
+    let mounted = true;
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted) return;
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setRecoveryMode(true);
+        setPasswordError('');
+        setPasswordNotice('');
+      }
+
+      setUser(mapSupabaseUser(session?.user ?? null));
+      setAuthReady(true);
+    });
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!mounted) return;
+
+      if (error) {
+        console.error('Session error:', error);
+        setAuthReady(true);
+        return;
+      }
+
+      setUser(mapSupabaseUser(data.session?.user ?? null));
+      setAuthReady(true);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  /* ---------------- password recovery ---------------- */
+
+  const handlePasswordUpdate = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+
+    setPasswordError('');
+    setPasswordNotice('');
+
+    if (newPassword.length < 8) {
+      setPasswordError('Password must contain at least 8 characters.');
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      setPasswordError('Passwords do not match.');
+      return;
+    }
+
+    try {
+      setPasswordSaving(true);
+
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+
+      if (error) throw error;
+
+      setPasswordNotice('Password updated successfully! Please log in again.');
+
+      setNewPassword('');
+      setConfirmPassword('');
+
+      await supabase.auth.signOut();
+
+      setRecoveryMode(false);
+      setView('login');
+    } catch (error) {
+      console.error('Password update error:', error);
+
+      setPasswordError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to update password. Please try again.'
+      );
+    } finally {
+      setPasswordSaving(false);
+    }
+  };
+
+  /* ---------------- load conversations ---------------- */
+
+  useEffect(() => {
+    if (!authReady) return;
+
+    let cancelled = false;
+
+    async function loadChats() {
+      if (user) {
+        setDataOwner('');
+
+        try {
+          const cloudChats = await loadUserConversations(user.id);
+
+          if (cancelled) return;
+
+          const chats =
+            cloudChats.length > 0
+              ? cloudChats
+              : [
+                  {
+                    id: uid(),
+                    title: 'New chat',
+                    messages: [],
+                    createdAt: Date.now(),
+                  },
+                ];
+
+          setConversations(chats);
+          setActiveId(chats[0].id);
+          setDataOwner(user.id);
+        } catch (error) {
+          console.error('Cloud chat loading error:', error);
+        }
+      } else {
+        const guestChats = loadConversations();
+
+        if (cancelled) return;
+
+        const chats =
+          guestChats.length > 0
+            ? guestChats
+            : [
+                {
+                  id: uid(),
+                  title: 'New chat',
+                  messages: [],
+                  createdAt: Date.now(),
+                },
+              ];
+
+        setConversations(chats);
+        setActiveId(chats[0].id);
+        setDataOwner('guest');
+      }
+    }
+
+    loadChats();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, authReady]);
+
+  /* ---------------- save conversations ---------------- */
+
+  useEffect(() => {
+    if (dataOwner === 'guest' && !user) {
+      saveConversations(conversations);
+    }
+
+    if (dataOwner && dataOwner !== 'guest' && user?.id === dataOwner) {
+      Promise.all(
+        conversations.map((conversation) =>
+          saveUserConversation(user.id, conversation)
+        )
+      ).catch((error) => {
+        console.error('Cloud chat saving error:', error);
+      });
+    }
+  }, [conversations, user, dataOwner]);
 
   const active =
     conversations.find((c) => c.id === activeId) ?? conversations[0];
@@ -103,6 +287,12 @@ export default function App() {
   };
 
   const deleteChat = (id: string) => {
+    if (user && dataOwner === user.id) {
+      deleteUserConversation(user.id, id).catch((error) => {
+        console.error('Cloud chat deletion error:', error);
+      });
+    }
+
     setConversations((prev) => {
       const next = prev.filter((c) => c.id !== id);
 
@@ -156,7 +346,6 @@ export default function App() {
       messages: [...conv.messages, userMessage],
     }));
 
-    // Text-only AI integration for now.
     if (!text.trim()) {
       const reply: Message = {
         id: uid(),
@@ -176,7 +365,6 @@ export default function App() {
     setLoading(true);
 
     try {
-      // Include previous messages to maintain conversation context.
       const conversation = [
         ...active.messages,
         userMessage,
@@ -242,30 +430,164 @@ export default function App() {
 
   const handleAuthSubmit =
     (mode: 'login' | 'signup') =>
-    (name: string, email: string, password: string) => {
+    async (
+      name: string,
+      email: string,
+      password: string
+    ): Promise<string | void> => {
       if (mode === 'login') {
-        signIn(email, password);
-      } else {
-        signUp(name, email, password);
+        await signIn(email, password);
+        setView('chat');
+        return;
       }
 
-      setUser(getSessionUser());
+      const message = await signUp(name, email, password);
+
+      if (message) {
+        return message;
+      }
+
       setView('chat');
     };
 
-  const handleLogout = () => {
-    signOut();
-    setUser(null);
-    setSidebarOpen(false);
-    setView('chat');
+  const handleLogout = async () => {
+    try {
+      await signOut();
+      setUser(null);
+      setSidebarOpen(false);
+      setView('chat');
+    } catch (error) {
+      console.error('Logout error:', error);
+    }
   };
 
-  const handleUpdateName = (name: string) => {
+  const handleUpdateName = async (name: string) => {
     if (!user) return;
 
-    updateSessionName(user.id, name);
-    setUser({ ...user, name });
+    try {
+      await updateSessionName(user.id, name);
+      setUser({ ...user, name });
+    } catch (error) {
+      console.error('Profile update error:', error);
+      throw error;
+    }
   };
+
+  /* ---------------- password reset screen ---------------- */
+
+  if (recoveryMode) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-navy-950 px-4 py-8">
+        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-navy-900 p-6 shadow-2xl sm:p-8">
+          <div className="mb-8 flex justify-center">
+            <Logo />
+          </div>
+
+          <div className="mb-6 text-center">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/10 text-violet-400">
+              <Lock className="h-7 w-7" />
+            </div>
+
+            <h1 className="text-2xl font-semibold text-white">
+              Reset your password
+            </h1>
+
+            <p className="mt-2 text-sm text-slate-400">
+              Choose a new password for your OMNIX account.
+            </p>
+          </div>
+
+          <form onSubmit={handlePasswordUpdate} className="space-y-5">
+            <div>
+              <label className="mb-2 block text-sm text-slate-300">
+                New password
+              </label>
+
+              <div className="relative">
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  placeholder="Enter new password"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  className="w-full rounded-xl border border-white/10 bg-navy-950 px-4 py-3 pr-12 text-white outline-none transition focus:border-violet-500"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword(!showNewPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  aria-label="Toggle new password visibility"
+                >
+                  {showNewPassword ? (
+                    <EyeOff className="h-5 w-5" />
+                  ) : (
+                    <Eye className="h-5 w-5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-2 block text-sm text-slate-300">
+                Confirm new password
+              </label>
+
+              <div className="relative">
+                <input
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  placeholder="Confirm new password"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  className="w-full rounded-xl border border-white/10 bg-navy-950 px-4 py-3 pr-12 text-white outline-none transition focus:border-violet-500"
+                />
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowConfirmPassword(!showConfirmPassword)
+                  }
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  aria-label="Toggle confirm password visibility"
+                >
+                  {showConfirmPassword ? (
+                    <EyeOff className="h-5 w-5" />
+                  ) : (
+                    <Eye className="h-5 w-5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {passwordError && (
+              <p className="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-sm text-red-400">
+                {passwordError}
+              </p>
+            )}
+
+            {passwordNotice && (
+              <p className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-400">
+                {passwordNotice}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={passwordSaving}
+              className="btn-gradient w-full rounded-xl py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {passwordSaving ? 'Updating password...' : 'Update password'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   /* ---------------- views ---------------- */
 
@@ -313,7 +635,6 @@ export default function App() {
       />
 
       <main className="relative flex min-w-0 flex-1 flex-col">
-        {/* Ambient background glow */}
         <div
           className="pointer-events-none absolute inset-0"
           style={{
@@ -322,7 +643,6 @@ export default function App() {
           }}
         />
 
-        {/* Top bar */}
         <header className="relative z-10 flex items-center gap-3 border-b border-white/5 px-4 py-3">
           <button
             onClick={() => setSidebarOpen(true)}
@@ -380,7 +700,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Authentication gate for media features */}
       <Modal
         open={gateOpen}
         onClose={() => setGateOpen(false)}
