@@ -15,10 +15,25 @@ export function uid() {
 
 /* ---------------- supabase authentication ---------------- */
 
+type SupabaseUserWithAnonymous = SupabaseUser & {
+  is_anonymous?: boolean;
+};
+
+export function isAnonymousSupabaseUser(
+  authUser: SupabaseUser | null
+): boolean {
+  return (
+    (authUser as SupabaseUserWithAnonymous | null)
+      ?.is_anonymous === true
+  );
+}
+
 export function mapSupabaseUser(
   authUser: SupabaseUser | null
 ): User | null {
-  if (!authUser) return null;
+  if (!authUser || isAnonymousSupabaseUser(authUser)) {
+    return null;
+  }
 
   return {
     id: authUser.id,
@@ -29,6 +44,40 @@ export function mapSupabaseUser(
     email: authUser.email ?? '',
   };
 }
+
+/* ---------------- anonymous guest session ---------------- */
+
+export async function ensureGuestSession(): Promise<string> {
+  const {
+    data: { session },
+    error: sessionError,
+  } = await supabase.auth.getSession();
+
+  if (sessionError) throw sessionError;
+
+  if (session?.user) {
+    if (isAnonymousSupabaseUser(session.user)) {
+      return session.user.id;
+    }
+
+    throw new Error(
+      'A registered account is already signed in.'
+    );
+  }
+
+  const { data, error } =
+    await supabase.auth.signInAnonymously();
+
+  if (error) throw error;
+
+  if (!data.user) {
+    throw new Error('Unable to create a guest session.');
+  }
+
+  return data.user.id;
+}
+
+/* ---------------- registered account signup ---------------- */
 
 export async function signUp(
   name: string,
@@ -53,6 +102,8 @@ export async function signUp(
   }
 }
 
+/* ---------------- registered account login ---------------- */
+
 export async function signIn(
   email: string,
   password: string
@@ -65,11 +116,15 @@ export async function signIn(
   if (error) throw error;
 }
 
+/* ---------------- logout ---------------- */
+
 export async function signOut(): Promise<void> {
   const { error } = await supabase.auth.signOut();
 
   if (error) throw error;
 }
+
+/* ---------------- update account name ---------------- */
 
 export async function updateSessionName(
   userId: string,
@@ -88,7 +143,7 @@ export async function updateSessionName(
   }
 }
 
-/* ---------------- guest conversations ---------------- */
+/* ---------------- legacy local guest conversations ---------------- */
 
 const CHATS_KEY = 'omnix:conversations';
 
@@ -112,6 +167,9 @@ export function saveConversations(
 }
 
 /* ---------------- cloud chat history ---------------- */
+
+/* Works for both registered users and anonymous guest sessions.
+   The userId must be the current Supabase auth user's ID. */
 
 export async function loadUserConversations(
   userId: string
@@ -160,6 +218,8 @@ export async function loadUserConversations(
   }));
 }
 
+/* ---------------- save conversation to cloud ---------------- */
+
 export async function saveUserConversation(
   userId: string,
   conversation: Conversation
@@ -198,6 +258,8 @@ export async function saveUserConversation(
 
   if (messageError) throw messageError;
 }
+
+/* ---------------- delete cloud conversation ---------------- */
 
 export async function deleteUserConversation(
   userId: string,
@@ -272,6 +334,8 @@ export function mockAssistantReply(userText: string): string {
 export function mockVoiceTranscript(name: string): string {
   return `[Voice note: ${name} — transcription will be available once real AI is connected.]`;
 }
+
+/* ---------------- conversation title ---------------- */
 
 export function conversationTitle(messages: Message[]): string {
   const first = messages.find((m) => m.role === 'user');

@@ -10,8 +10,6 @@ import SettingsView from '@/components/SettingsView';
 import Modal from '@/components/Modal';
 
 import {
-  loadConversations,
-  saveConversations,
   loadUserConversations,
   saveUserConversation,
   deleteUserConversation,
@@ -21,6 +19,8 @@ import {
   uid,
   updateSessionName,
   mapSupabaseUser,
+  isAnonymousSupabaseUser,
+  ensureGuestSession,
 } from '@/lib/helpers';
 
 import { supabase } from '@/supabase';
@@ -38,6 +38,9 @@ export default function App() {
   const [view, setView] = useState<View>('chat');
   const [user, setUser] = useState<User | null>(null);
 
+  // Registered users use user.id.
+  // Guests use their separate Supabase anonymous user ID.
+  const [guestId, setGuestId] = useState('');
   const [authReady, setAuthReady] = useState(false);
   const [dataOwner, setDataOwner] = useState('');
 
@@ -50,20 +53,14 @@ export default function App() {
   const [passwordNotice, setPasswordNotice] = useState('');
   const [passwordSaving, setPasswordSaving] = useState(false);
 
-  const [conversations, setConversations] = useState<Conversation[]>(() => {
-    const loaded = loadConversations();
-
-    return loaded.length > 0
-      ? loaded
-      : [
-          {
-            id: uid(),
-            title: 'New chat',
-            messages: [],
-            createdAt: Date.now(),
-          },
-        ];
-  });
+  const [conversations, setConversations] = useState<Conversation[]>([
+    {
+      id: uid(),
+      title: 'New chat',
+      messages: [],
+      createdAt: Date.now(),
+    },
+  ]);
 
   const [activeId, setActiveId] = useState<string>(
     () => conversations[0]?.id ?? ''
@@ -89,7 +86,19 @@ export default function App() {
         setPasswordNotice('');
       }
 
-      setUser(mapSupabaseUser(session?.user ?? null));
+      const authUser = session?.user ?? null;
+      const mappedUser = mapSupabaseUser(authUser);
+
+      setUser(mappedUser);
+
+      // Anonymous users are guests in the OMNIX interface,
+      // but their Supabase ID identifies their cloud chat history.
+      if (authUser && isAnonymousSupabaseUser(authUser)) {
+        setGuestId(authUser.id);
+      } else {
+        setGuestId('');
+      }
+
       setAuthReady(true);
     });
 
@@ -102,7 +111,17 @@ export default function App() {
         return;
       }
 
-      setUser(mapSupabaseUser(data.session?.user ?? null));
+      const authUser = data.session?.user ?? null;
+      const mappedUser = mapSupabaseUser(authUser);
+
+      setUser(mappedUser);
+
+      if (authUser && isAnonymousSupabaseUser(authUser)) {
+        setGuestId(authUser.id);
+      } else {
+        setGuestId('');
+      }
+
       setAuthReady(true);
     });
 
@@ -111,6 +130,36 @@ export default function App() {
       subscription.unsubscribe();
     };
   }, []);
+
+  /* ---------------- automatically create guest session ---------------- */
+
+  useEffect(() => {
+    if (!authReady || user || guestId || recoveryMode) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function createGuestSession() {
+      try {
+        const id = await ensureGuestSession();
+
+        if (cancelled) return;
+
+        setGuestId(id);
+      } catch (error) {
+        if (cancelled) return;
+
+        console.error('Guest session creation error:', error);
+      }
+    }
+
+    createGuestSession();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, guestId, recoveryMode]);
 
   /* ---------------- password recovery ---------------- */
 
@@ -163,48 +212,29 @@ export default function App() {
     }
   };
 
-  /* ---------------- load conversations ---------------- */
+  /* ---------------- load conversations from cloud ---------------- */
 
   useEffect(() => {
     if (!authReady) return;
 
+    // Use the registered account ID or the anonymous guest ID.
+    const ownerId = user?.id ?? guestId;
+
+    if (!ownerId) return;
+
     let cancelled = false;
 
     async function loadChats() {
-      if (user) {
-        setDataOwner('');
+      setDataOwner('');
 
-        try {
-          const cloudChats = await loadUserConversations(user.id);
-
-          if (cancelled) return;
-
-          const chats =
-            cloudChats.length > 0
-              ? cloudChats
-              : [
-                  {
-                    id: uid(),
-                    title: 'New chat',
-                    messages: [],
-                    createdAt: Date.now(),
-                  },
-                ];
-
-          setConversations(chats);
-          setActiveId(chats[0].id);
-          setDataOwner(user.id);
-        } catch (error) {
-          console.error('Cloud chat loading error:', error);
-        }
-      } else {
-        const guestChats = loadConversations();
+      try {
+        const cloudChats = await loadUserConversations(ownerId);
 
         if (cancelled) return;
 
         const chats =
-          guestChats.length > 0
-            ? guestChats
+          cloudChats.length > 0
+            ? cloudChats
             : [
                 {
                   id: uid(),
@@ -216,7 +246,11 @@ export default function App() {
 
         setConversations(chats);
         setActiveId(chats[0].id);
-        setDataOwner('guest');
+        setDataOwner(ownerId);
+      } catch (error) {
+        if (cancelled) return;
+
+        console.error('Cloud chat loading error:', error);
       }
     }
 
@@ -225,25 +259,28 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [user, authReady]);
+  }, [user, guestId, authReady]);
 
-  /* ---------------- save conversations ---------------- */
+  /* ---------------- save conversations to cloud ---------------- */
 
   useEffect(() => {
-    if (dataOwner === 'guest' && !user) {
-      saveConversations(conversations);
+    if (!dataOwner) return;
+
+    const isAccountOwner = user?.id === dataOwner;
+    const isGuestOwner = !user && guestId === dataOwner;
+
+    if (!isAccountOwner && !isGuestOwner) {
+      return;
     }
 
-    if (dataOwner && dataOwner !== 'guest' && user?.id === dataOwner) {
-      Promise.all(
-        conversations.map((conversation) =>
-          saveUserConversation(user.id, conversation)
-        )
-      ).catch((error) => {
-        console.error('Cloud chat saving error:', error);
-      });
-    }
-  }, [conversations, user, dataOwner]);
+    Promise.all(
+      conversations.map((conversation) =>
+        saveUserConversation(dataOwner, conversation)
+      )
+    ).catch((error) => {
+      console.error('Cloud chat saving error:', error);
+    });
+  }, [conversations, user, guestId, dataOwner]);
 
   const active =
     conversations.find((c) => c.id === activeId) ?? conversations[0];
@@ -287,8 +324,10 @@ export default function App() {
   };
 
   const deleteChat = (id: string) => {
-    if (user && dataOwner === user.id) {
-      deleteUserConversation(user.id, id).catch((error) => {
+    const ownerId = user?.id ?? guestId;
+
+    if (ownerId && dataOwner === ownerId) {
+      deleteUserConversation(ownerId, id).catch((error) => {
         console.error('Cloud chat deletion error:', error);
       });
     }
@@ -454,6 +493,8 @@ export default function App() {
     try {
       await signOut();
       setUser(null);
+      setGuestId('');
+      setDataOwner('');
       setSidebarOpen(false);
       setView('chat');
     } catch (error) {
@@ -691,7 +732,7 @@ export default function App() {
             <div className="relative z-10">
               <Composer
                 isAuthenticated={isAuthenticated}
-                disabled={loading}
+                disabled={loading || !dataOwner}
                 onSend={send}
                 onFeatureGate={() => setGateOpen(true)}
               />
