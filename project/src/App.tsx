@@ -1,5 +1,4 @@
-
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Menu, Lock, Eye, EyeOff } from 'lucide-react';
 import Logo from '@/components/Logo';
 import Sidebar from '@/components/Sidebar';
@@ -34,12 +33,21 @@ import type {
 
 type View = 'chat' | 'login' | 'signup' | 'settings';
 
+type StreamEvent = {
+  type: 'delta' | 'done' | 'error';
+  content?: string;
+  message?: string;
+  searched?: boolean;
+};
+
+// Smooth typing speed
+const TYPING_INTERVAL = 25;
+const CHARACTERS_PER_TICK = 2;
+
 export default function App() {
   const [view, setView] = useState<View>('chat');
   const [user, setUser] = useState<User | null>(null);
 
-  // Registered users use user.id.
-  // Guests use their separate Supabase anonymous user ID.
   const [guestId, setGuestId] = useState('');
   const [authReady, setAuthReady] = useState(false);
   const [dataOwner, setDataOwner] = useState('');
@@ -70,7 +78,9 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
 
-  /* ---------------- supabase session ---------------- */
+  const sendingRef = useRef(false);
+
+  /* ---------------- SUPABASE SESSION ---------------- */
 
   useEffect(() => {
     let mounted = true;
@@ -91,8 +101,6 @@ export default function App() {
 
       setUser(mappedUser);
 
-      // Anonymous users are guests in the OMNIX interface,
-      // but their Supabase ID identifies their cloud chat history.
       if (authUser && isAnonymousSupabaseUser(authUser)) {
         setGuestId(authUser.id);
       } else {
@@ -131,7 +139,7 @@ export default function App() {
     };
   }, []);
 
-  /* ---------------- automatically create guest session ---------------- */
+  /* ---------------- GUEST SESSION ---------------- */
 
   useEffect(() => {
     if (!authReady || user || guestId || recoveryMode) {
@@ -161,7 +169,7 @@ export default function App() {
     };
   }, [authReady, user, guestId, recoveryMode]);
 
-  /* ---------------- password recovery ---------------- */
+  /* ---------------- PASSWORD RECOVERY ---------------- */
 
   const handlePasswordUpdate = async (
     event: React.FormEvent<HTMLFormElement>
@@ -172,7 +180,9 @@ export default function App() {
     setPasswordNotice('');
 
     if (newPassword.length < 8) {
-      setPasswordError('Password must contain at least 8 characters.');
+      setPasswordError(
+        'Password must contain at least 8 characters.'
+      );
       return;
     }
 
@@ -190,7 +200,9 @@ export default function App() {
 
       if (error) throw error;
 
-      setPasswordNotice('Password updated successfully! Please log in again.');
+      setPasswordNotice(
+        'Password updated successfully! Please log in again.'
+      );
 
       setNewPassword('');
       setConfirmPassword('');
@@ -212,15 +224,17 @@ export default function App() {
     }
   };
 
-  /* ---------------- load conversations from cloud ---------------- */
+  /* ---------------- LOAD CLOUD CHATS ---------------- */
 
   useEffect(() => {
     if (!authReady) return;
 
-    // Use the registered account ID or the anonymous guest ID.
     const ownerId = user?.id ?? guestId;
 
-    if (!ownerId) return;
+    if (!ownerId) {
+      setDataOwner('');
+      return;
+    }
 
     let cancelled = false;
 
@@ -261,7 +275,7 @@ export default function App() {
     };
   }, [user, guestId, authReady]);
 
-  /* ---------------- save conversations to cloud ---------------- */
+  /* ---------------- SAVE CLOUD CHATS ---------------- */
 
   useEffect(() => {
     if (!dataOwner) return;
@@ -273,6 +287,9 @@ export default function App() {
       return;
     }
 
+    // Save only after the response finishes.
+    if (loading) return;
+
     Promise.all(
       conversations.map((conversation) =>
         saveUserConversation(dataOwner, conversation)
@@ -280,14 +297,15 @@ export default function App() {
     ).catch((error) => {
       console.error('Cloud chat saving error:', error);
     });
-  }, [conversations, user, guestId, dataOwner]);
+  }, [conversations, user, guestId, dataOwner, loading]);
 
   const active =
-    conversations.find((c) => c.id === activeId) ?? conversations[0];
+    conversations.find((c) => c.id === activeId) ??
+    conversations[0];
 
   const isAuthenticated = user !== null;
 
-  /* ---------------- conversation helpers ---------------- */
+  /* ---------------- CONVERSATION HELPERS ---------------- */
 
   const updateConversation = (
     id: string,
@@ -303,7 +321,9 @@ export default function App() {
     setView('chat');
 
     setConversations((prev) => {
-      const existingEmpty = prev.find((c) => c.messages.length === 0);
+      const existingEmpty = prev.find(
+        (c) => c.messages.length === 0
+      );
 
       if (existingEmpty) {
         setActiveId(existingEmpty.id);
@@ -355,14 +375,18 @@ export default function App() {
     });
   };
 
-  /* ---------------- real AI chat ---------------- */
+  /* ---------------- SMOOTH AI STREAMING ---------------- */
 
   const send = async (
     text: string,
     media?: MediaAttachment[],
     voiceNote?: string
   ) => {
-    if (!active || (!text.trim() && !media?.length && !voiceNote)) {
+    if (
+      !active ||
+      sendingRef.current ||
+      (!text.trim() && !media?.length && !voiceNote)
+    ) {
       return;
     }
 
@@ -401,7 +425,67 @@ export default function App() {
       return;
     }
 
+    sendingRef.current = true;
     setLoading(true);
+
+    const assistantId = uid();
+
+    let receivedContent = '';
+    let displayedContent = '';
+    let assistantAdded = false;
+    let streamCompleted = false;
+
+    let typingTimer: ReturnType<typeof setInterval> | null = null;
+
+    // Display only a small portion of the received text.
+    const displayNextCharacters = () => {
+      if (displayedContent.length >= receivedContent.length) {
+        return;
+      }
+
+      const nextLength = Math.min(
+        displayedContent.length + CHARACTERS_PER_TICK,
+        receivedContent.length
+      );
+
+      displayedContent = receivedContent.slice(0, nextLength);
+
+      const currentContent = displayedContent;
+
+      if (!assistantAdded) {
+        assistantAdded = true;
+
+        const assistantMessage: Message = {
+          id: assistantId,
+          role: 'assistant',
+          content: currentContent,
+        };
+
+        updateConversation(replyTo, (conv) => ({
+          ...conv,
+          messages: [...conv.messages, assistantMessage],
+        }));
+      } else {
+        updateConversation(replyTo, (conv) => ({
+          ...conv,
+          messages: conv.messages.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  content: currentContent,
+                }
+              : message
+          ),
+        }));
+      }
+    };
+
+    const stopTyping = () => {
+      if (typingTimer !== null) {
+        clearInterval(typingTimer);
+        typingTimer = null;
+      }
+    };
 
     try {
       const conversation = [
@@ -416,56 +500,166 @@ export default function App() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
         },
         body: JSON.stringify({
           messages: conversation,
         }),
       });
 
-      const data = await response.json();
-
       if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+
         throw new Error(
-          data.error || 'Something went wrong while contacting OMNIX.'
+          errorData?.error ||
+            'Something went wrong while contacting OMNIX.'
         );
       }
 
-      if (typeof data.reply !== 'string' || !data.reply.trim()) {
+      if (!response.body) {
+        throw new Error('Streaming is not supported.');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+
+      let buffer = '';
+
+      const processEvent = (event: StreamEvent) => {
+        if (event.type === 'delta' && event.content) {
+          receivedContent += event.content;
+
+          // Start the typing animation only once.
+          if (typingTimer === null) {
+            typingTimer = setInterval(
+              displayNextCharacters,
+              TYPING_INTERVAL
+            );
+          }
+        }
+
+        if (event.type === 'done') {
+          streamCompleted = true;
+        }
+
+        if (event.type === 'error') {
+          throw new Error(
+            event.message || 'Something went wrong while streaming.'
+          );
+        }
+      };
+
+      const processBuffer = () => {
+        const lines = buffer.split('\n');
+
+        buffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+
+          if (!line.startsWith('data:')) continue;
+
+          const payload = line.slice(5).trim();
+
+          if (!payload || payload === '[DONE]') continue;
+
+          const event: StreamEvent = JSON.parse(payload);
+
+          processEvent(event);
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+
+          if (done) break;
+
+          buffer += decoder.decode(value, {
+            stream: true,
+          });
+
+          processBuffer();
+        }
+
+        buffer += decoder.decode();
+
+        if (buffer.trim()) {
+          buffer += '\n';
+          processBuffer();
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      if (!receivedContent.trim()) {
         throw new Error('OMNIX returned an empty response.');
       }
 
-      const assistantMessage: Message = {
-        id: uid(),
-        role: 'assistant',
-        content: data.reply,
-      };
+      // Finish displaying the queued response smoothly.
+      // Do not instantly display the remaining text.
+      await new Promise<void>((resolve) => {
+        const checkFinished = () => {
+          if (displayedContent.length >= receivedContent.length) {
+            resolve();
+            return;
+          }
 
-      updateConversation(replyTo, (conv) => ({
-        ...conv,
-        messages: [...conv.messages, assistantMessage],
-      }));
+          setTimeout(checkFinished, 30);
+        };
+
+        checkFinished();
+      });
+
+      stopTyping();
+
+      if (!streamCompleted) {
+        console.warn('OMNIX stream ended before completion.');
+      }
     } catch (error) {
+      stopTyping();
+
       console.error('OMNIX chat error:', error);
 
-      const errorMessage: Message = {
-        id: uid(),
-        role: 'assistant',
-        content:
-          error instanceof Error
-            ? `Sorry, I couldn't respond: ${error.message}`
-            : 'Sorry, something went wrong. Please try again.',
-      };
+      const errorText =
+        error instanceof Error
+          ? error.message
+          : 'Something went wrong. Please try again.';
 
-      updateConversation(replyTo, (conv) => ({
-        ...conv,
-        messages: [...conv.messages, errorMessage],
-      }));
+      if (assistantAdded) {
+        updateConversation(replyTo, (conv) => ({
+          ...conv,
+          messages: conv.messages.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  content:
+                    receivedContent +
+                    '\n\n*Response interrupted. Please try again.*',
+                }
+              : message
+          ),
+        }));
+      } else {
+        const errorMessage: Message = {
+          id: uid(),
+          role: 'assistant',
+          content: `Sorry, I couldn't respond: ${errorText}`,
+        };
+
+        updateConversation(replyTo, (conv) => ({
+          ...conv,
+          messages: [...conv.messages, errorMessage],
+        }));
+      }
     } finally {
+      stopTyping();
+      sendingRef.current = false;
       setLoading(false);
     }
   };
 
-  /* ---------------- authentication ---------------- */
+  /* ---------------- AUTHENTICATION ---------------- */
 
   const handleAuthSubmit =
     (mode: 'login' | 'signup') =>
@@ -514,7 +708,7 @@ export default function App() {
     }
   };
 
-  /* ---------------- password reset screen ---------------- */
+  /* ---------------- PASSWORD RESET SCREEN ---------------- */
 
   if (recoveryMode) {
     return (
@@ -548,7 +742,9 @@ export default function App() {
                 <input
                   type={showNewPassword ? 'text' : 'password'}
                   value={newPassword}
-                  onChange={(event) => setNewPassword(event.target.value)}
+                  onChange={(event) =>
+                    setNewPassword(event.target.value)
+                  }
                   placeholder="Enter new password"
                   autoComplete="new-password"
                   required
@@ -558,7 +754,9 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => setShowNewPassword(!showNewPassword)}
+                  onClick={() =>
+                    setShowNewPassword(!showNewPassword)
+                  }
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                   aria-label="Toggle new password visibility"
                 >
@@ -580,7 +778,9 @@ export default function App() {
                 <input
                   type={showConfirmPassword ? 'text' : 'password'}
                   value={confirmPassword}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  onChange={(event) =>
+                    setConfirmPassword(event.target.value)
+                  }
                   placeholder="Confirm new password"
                   autoComplete="new-password"
                   required
@@ -622,7 +822,9 @@ export default function App() {
               disabled={passwordSaving}
               className="btn-gradient w-full rounded-xl py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {passwordSaving ? 'Updating password...' : 'Update password'}
+              {passwordSaving
+                ? 'Updating password...'
+                : 'Update password'}
             </button>
           </form>
         </div>
@@ -630,7 +832,7 @@ export default function App() {
     );
   }
 
-  /* ---------------- views ---------------- */
+  /* ---------------- VIEWS ---------------- */
 
   if (view === 'login' || view === 'signup') {
     return (
@@ -767,7 +969,7 @@ export default function App() {
               setGateOpen(false);
               setView('login');
             }}
-            className="flex-1 rounded-xl border border-white/10 py-2.5 text-sm text-slate-300 transition-colors hover:bg-white/5 hover:text-white"
+            className="flex-1 rounded-xl border border-white/10 py-2.5 text-sm text-slate-300 transition-colors hover:bg-white/5"
           >
             Login
           </button>

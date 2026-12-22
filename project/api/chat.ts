@@ -416,9 +416,9 @@ Do not invent current facts.
       }
     }
 
-    /* ---------------- GENERATE AI RESPONSE ---------------- */
+    /* ---------------- GENERATE AI STREAM ---------------- */
 
-    const completion = await groq.chat.completions.create({
+    const stream = await groq.chat.completions.create({
       model: "openai/gpt-oss-120b",
       messages: [
         {
@@ -436,37 +436,122 @@ ${searchContext}
         }
       ],
       temperature: 0.7,
-      max_completion_tokens: 4096
+      max_completion_tokens: 4096,
+      stream: true
     });
 
-    const reply = completion.choices[0]?.message?.content;
+    /* ---------------- STREAM RESPONSE HEADERS ---------------- */
 
-    if (!reply) {
-      return res.status(502).json({
-        error: "The AI could not generate a response."
-      });
+    res.status(200);
+
+    res.setHeader(
+      "Content-Type",
+      "text/event-stream; charset=utf-8"
+    );
+
+    res.setHeader(
+      "Cache-Control",
+      "no-cache, no-transform"
+    );
+
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+
+    res.flushHeaders();
+
+    let fullReply = "";
+
+    /* ---------------- LIVE STREAMING ---------------- */
+
+    try {
+      for await (const chunk of stream) {
+        if (res.destroyed) {
+          break;
+        }
+
+        const content =
+          chunk.choices[0]?.delta?.content || "";
+
+        if (content) {
+          fullReply += content;
+
+          res.write(
+            `data: ${JSON.stringify({
+              type: "delta",
+              content
+            })}\n\n`
+          );
+        }
+      }
+
+      if (res.destroyed) {
+        return;
+      }
+
+      if (!fullReply.trim()) {
+        throw new Error(
+          "The AI could not generate a response."
+        );
+      }
+
+      /* ---------------- SOURCE LINKS ---------------- */
+
+      const sourceSection = sources.length
+        ? "\n\n### Sources\n" +
+          sources
+            .map(
+              (source) =>
+                `- [${source.title}](${source.url})`
+            )
+            .join("\n")
+        : "";
+
+      if (sourceSection) {
+        res.write(
+          `data: ${JSON.stringify({
+            type: "delta",
+            content: sourceSection
+          })}\n\n`
+        );
+      }
+
+      /* ---------------- STREAM COMPLETE ---------------- */
+
+      res.write(
+        `data: ${JSON.stringify({
+          type: "done",
+          searched: decision.search && sources.length > 0
+        })}\n\n`
+      );
+
+      res.end();
+
+    } catch (error) {
+      console.error("OMNIX streaming error:", error);
+
+      if (!res.destroyed) {
+        res.write(
+          `data: ${JSON.stringify({
+            type: "error",
+            message: "Something went wrong while streaming."
+          })}\n\n`
+        );
+
+        res.end();
+      }
     }
 
-    /* ---------------- SOURCE LINKS ---------------- */
-
-    const sourceSection = sources.length
-      ? "\n\n### Sources\n" +
-        sources
-          .map((source) => `- [${source.title}](${source.url})`)
-          .join("\n")
-      : "";
-
-    /* ---------------- SEND RESPONSE ---------------- */
-
-    return res.status(200).json({
-      reply: reply + sourceSection,
-      searched: decision.search && sources.length > 0
-    });
   } catch (error) {
     console.error("OMNIX AI error:", error);
 
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+
     return res.status(500).json({
-      error: "Something went wrong while generating your response."
+      error:
+        "Something went wrong while generating your response."
     });
   }
 }
