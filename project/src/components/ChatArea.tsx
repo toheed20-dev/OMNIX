@@ -1,7 +1,10 @@
+
 import { useState, useEffect, useRef } from 'react';
 import { Bot, Check, Copy, User } from 'lucide-react';
 import Markdown from '@/components/Markdown';
 import type { Message } from '@/types';
+
+/* ---------------- MEDIA GRID ---------------- */
 
 function MediaGrid({
   media,
@@ -17,12 +20,12 @@ function MediaGrid({
           <button
             key={i}
             onClick={() => onOpen(item.url)}
-            className="block"
+            className="block max-w-full"
           >
             <img
               src={item.url}
               alt={item.name}
-              className="h-28 w-28 rounded-lg border border-white/10 object-cover transition-transform hover:scale-[1.03]"
+              className="h-24 w-24 rounded-lg border border-white/10 object-cover transition-transform hover:scale-[1.03] sm:h-28 sm:w-28"
             />
           </button>
         ) : (
@@ -30,13 +33,15 @@ function MediaGrid({
             key={i}
             src={item.url}
             controls
-            className="h-40 w-56 rounded-lg border border-white/10 bg-black object-contain"
+            className="h-auto max-h-60 w-full max-w-xs rounded-lg border border-white/10 bg-black object-contain sm:h-40 sm:w-56"
           />
         )
       )}
     </div>
   );
 }
+
+/* ---------------- IMAGE LIGHTBOX ---------------- */
 
 function ImageLightbox({
   url,
@@ -47,13 +52,13 @@ function ImageLightbox({
 }) {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 animate-fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 animate-fade-in"
       onClick={onClose}
     >
       <img
         src={url}
         alt="Attachment preview"
-        className="max-h-[85vh] max-w-full rounded-xl object-contain shadow-glass"
+        className="max-h-[85dvh] max-w-full rounded-xl object-contain shadow-glass"
       />
     </div>
   );
@@ -87,13 +92,9 @@ function MessageBubble({
   message: Message;
 }) {
   const [copied, setCopied] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
 
-  const [lightbox, setLightbox] =
-    useState<string | null>(null);
-
-  const copyTimer = useRef<
-    ReturnType<typeof setTimeout> | null
-  >(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isUser = message.role === 'user';
 
@@ -107,9 +108,7 @@ function MessageBubble({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(
-        message.content
-      );
+      await navigator.clipboard.writeText(message.content);
 
       setCopied(true);
 
@@ -127,14 +126,14 @@ function MessageBubble({
 
   return (
     <div
-      className={`flex w-full gap-3 animate-fade-up ${
+      className={`flex w-full min-w-0 gap-2 sm:gap-3 animate-fade-up ${
         isUser ? 'flex-row-reverse' : ''
       }`}
     >
       {/* Avatar */}
 
       <div
-        className={`mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+        className={`mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full sm:h-8 sm:w-8 ${
           isUser
             ? 'border border-white/10 bg-navy-700'
             : 'bg-gradient-to-br from-violet to-cyan shadow-glow-violet'
@@ -150,8 +149,8 @@ function MessageBubble({
       {/* Message content */}
 
       <div
-        className={`group min-w-0 max-w-[85%] sm:max-w-[75%] ${
-          isUser ? 'items-end' : ''
+        className={`group flex min-w-0 w-fit max-w-[calc(100%-2.5rem)] flex-col sm:max-w-[75%] ${
+          isUser ? 'items-end' : 'items-start'
         }`}
       >
         <p
@@ -165,29 +164,29 @@ function MessageBubble({
         </p>
 
         <div
-          className={`break-words rounded-2xl px-4 py-3 ${
+          className={`min-w-0 max-w-full break-words rounded-2xl px-3 py-3 text-sm sm:px-4 sm:py-3 sm:text-base ${
             isUser
               ? 'rounded-tr-sm bg-gradient-to-r from-violet/90 to-violet text-white'
               : 'glass rounded-tl-sm text-slate-200'
           }`}
+          style={{ overflowWrap: 'anywhere' }}
         >
           {/* Image and video attachments */}
 
-          {message.media &&
-            message.media.length > 0 && (
-              <MediaGrid
-                media={message.media}
-                onOpen={setLightbox}
-              />
-            )}
+          {message.media && message.media.length > 0 && (
+            <MediaGrid
+              media={message.media}
+              onOpen={setLightbox}
+            />
+          )}
 
           {/* Voice attachment */}
 
           {message.voiceNote && (
-            <div className="mb-1 flex items-center gap-2 rounded-lg bg-black/20 px-3 py-2 text-xs text-white/80">
+            <div className="mb-1 flex min-w-0 items-center gap-2 rounded-lg bg-black/20 px-3 py-2 text-xs text-white/80">
               <svg
                 viewBox="0 0 24 24"
-                className="h-4 w-4"
+                className="h-4 w-4 shrink-0"
                 fill="none"
                 stroke="currentColor"
                 strokeWidth="2"
@@ -199,14 +198,18 @@ function MessageBubble({
                 />
               </svg>
 
-              {message.voiceNote}
+              <span className="break-words">
+                {message.voiceNote}
+              </span>
             </div>
           )}
 
-          {/* Markdown supports live updates */}
+          {/* Markdown */}
 
           {message.content && (
-            <Markdown content={message.content} />
+            <div className="min-w-0 max-w-full">
+              <Markdown content={message.content} />
+            </div>
           )}
         </div>
 
@@ -215,7 +218,7 @@ function MessageBubble({
         {!isUser && message.content && (
           <button
             onClick={copy}
-            className="mt-1.5 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-500 opacity-0 transition-opacity hover:text-white focus:opacity-100 group-hover:opacity-100"
+            className="mt-1.5 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-slate-500 transition-colors hover:text-white focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
           >
             {copied ? (
               <Check className="h-3 w-3 text-emerald-400" />
@@ -250,9 +253,7 @@ export default function ChatArea({
   loading: boolean;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
-
   const autoScrollRef = useRef(true);
-
   const previousUserId = useRef('');
 
   const lastMessage = messages[messages.length - 1];
@@ -290,7 +291,6 @@ export default function ChatArea({
 
   useEffect(() => {
     const bottom = bottomRef.current;
-
     const scrollContainer = bottom?.parentElement?.parentElement;
 
     if (!scrollContainer) return;
@@ -301,29 +301,23 @@ export default function ChatArea({
         scrollContainer.scrollTop -
         scrollContainer.clientHeight;
 
-      autoScrollRef.current =
-        distanceFromBottom < 100;
+      autoScrollRef.current = distanceFromBottom < 100;
     };
 
-    scrollContainer.addEventListener(
-      'scroll',
-      handleScroll,
-      { passive: true }
-    );
+    scrollContainer.addEventListener('scroll', handleScroll, {
+      passive: true,
+    });
 
     return () => {
-      scrollContainer.removeEventListener(
-        'scroll',
-        handleScroll
-      );
+      scrollContainer.removeEventListener('scroll', handleScroll);
     };
-  }, [messages.length === 0 && !loading]);
+  }, []);
 
   /* ---------------- WELCOME SCREEN ---------------- */
 
   if (messages.length === 0 && !loading) {
     return (
-      <div className="flex h-full flex-col items-center justify-center px-6 text-center animate-fade-up">
+      <div className="flex min-h-full w-full flex-col items-center justify-center px-4 py-8 text-center animate-fade-up">
         <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-violet to-cyan shadow-glow-violet">
           <svg
             viewBox="0 0 24 24"
@@ -355,7 +349,7 @@ export default function ChatArea({
           </svg>
         </div>
 
-        <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl md:text-4xl">
           Think Beyond.{' '}
           <span className="bg-gradient-to-r from-violet-soft to-cyan-soft bg-clip-text text-transparent">
             Ask Anything.
@@ -372,7 +366,7 @@ export default function ChatArea({
   /* ---------------- CHAT MESSAGES ---------------- */
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6">
+    <div className="mx-auto min-h-full w-full max-w-3xl space-y-5 overflow-x-hidden px-3 py-4 sm:px-4 sm:py-6">
       {messages.map((message) => (
         <MessageBubble
           key={message.id}
@@ -380,15 +374,15 @@ export default function ChatArea({
         />
       ))}
 
-      {/* Show dots only before the first response */}
+      {/* Show dots before first response */}
 
       {showTypingDots && (
-        <div className="flex gap-3">
-          <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet to-cyan shadow-glow-violet">
+        <div className="flex min-w-0 gap-2 sm:gap-3">
+          <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet to-cyan shadow-glow-violet sm:h-8 sm:w-8">
             <Bot className="h-4 w-4 text-white" />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <p className="mb-1 text-[11px] font-medium text-slate-500">
               OMNIX
             </p>

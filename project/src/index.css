@@ -1,3 +1,4 @@
+
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
 @tailwind base;
@@ -8,12 +9,34 @@
   html,
   body,
   #root {
+    width: 100%;
     height: 100%;
+    min-height: 100%;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
 
   body {
     @apply bg-navy-950 text-slate-200 font-sans antialiased;
     overflow-x: hidden;
+    overscroll-behavior: none;
+  }
+
+  #root {
+    overflow: hidden;
+  }
+
+  button,
+  textarea,
+  input {
+    touch-action: manipulation;
+  }
+
+  textarea {
+    font-size: 16px;
   }
 
   ::selection {
@@ -39,39 +62,86 @@
   }
 }
 
+/* Mobile viewport and scrolling */
+
+@supports (height: 100dvh) {
+  .app-viewport {
+    height: 100dvh;
+  }
+}
+
+.app-viewport {
+  min-height: 0;
+  width: 100%;
+}
+
+.chat-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
 /* Thin, dark scrollbars */
+
 * {
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
 }
+
 *::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
+
 *::-webkit-scrollbar-thumb {
   background: rgba(148, 163, 184, 0.25);
   border-radius: 9999px;
 }
 
 /* Simple markdown typography */
+
 .md-body {
   @apply text-sm leading-relaxed;
+  overflow-wrap: anywhere;
 }
+
 .md-body .md-p {
   @apply my-2 first:mt-0 last:mb-0;
 }
+
 .md-body .md-h {
   @apply mt-4 mb-2 font-semibold text-white first:mt-0;
 }
+
 .md-body .md-li {
   @apply flex gap-2 my-1;
 }
+
 .md-body .md-bullet {
   @apply text-violet-soft shrink-0;
 }
+
 .md-body .md-code {
   @apply font-mono text-xs bg-navy-950 border border-white/10 rounded px-1.5 py-0.5 text-cyan-soft;
+  overflow-wrap: anywhere;
 }
+
 .md-body .md-quote {
   @apply border-l-2 border-violet/60 pl-3 my-2 text-slate-400 italic;
+}
+
+/* Small-screen refinements */
+
+@media (max-width: 640px) {
+  *::-webkit-scrollbar {
+    width: 3px;
+    height: 3px;
+  }
+
+  .md-body {
+    font-size: 14px;
+    line-height: 1.75;
+  }
 }
