@@ -848,7 +848,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-navy-950">
+    <div className="app-viewport flex h-[100dvh] min-h-0 overflow-hidden bg-navy-950">
       <Sidebar
         open={sidebarOpen || undefined}
         onClose={() => setSidebarOpen(false)}
@@ -877,7 +877,7 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      <main className="relative flex min-w-0 flex-1 flex-col">
+     <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           className="pointer-events-none absolute inset-0"
           style={{
@@ -924,14 +924,15 @@ export default function App() {
           </div>
         ) : (
           <>
-            <div className="relative z-10 flex-1 overflow-y-auto">
+          <div className="relative z-10 min-h-0 flex-1 overflow-y-auto">
               <ChatArea
                 messages={active?.messages ?? []}
                 loading={loading}
               />
             </div>
 
-            <div className="relative z-10">
+           
+          <div className="relative z-10 shrink-0">
               <Composer
                 isAuthenticated={isAuthenticated}
                 disabled={loading || !dataOwner}
